@@ -1,0 +1,117 @@
+name: Caddy CF Geo Docker Build
+
+on:
+  schedule:
+    - cron: "0 0 * * *"   # Daily at midnight UTC
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v5
+
+      # -------------------------------
+      # 🔍 CHECK FOR UPDATES
+      # -------------------------------
+      - name: Check Caddy + Plugin Updates
+        id: versions
+        run: |
+          echo "Checking latest versions..."
+
+          CADDY_VERSION=$(curl -s https://api.github.com/repos/caddyserver/caddy/releases/latest | jq -r .tag_name)
+
+          CLOUDFLARE_SHA=$(curl -s https://api.github.com/repos/caddy-dns/cloudflare/commits/main | jq -r .sha)
+          ADMIN_SHA=$(curl -s https://api.github.com/repos/gsmlg-dev/caddy-admin-ui/commits/main | jq -r .sha)
+          GEO_SHA=$(curl -s https://api.github.com/repos/porech/caddy-maxmind-geolocation/commits/main | jq -r .sha)
+
+          echo "CADDY_VERSION=$CADDY_VERSION" >> $GITHUB_ENV
+          echo "CLOUDFLARE_SHA=$CLOUDFLARE_SHA" >> $GITHUB_ENV
+          echo "ADMIN_SHA=$ADMIN_SHA" >> $GITHUB_ENV
+          echo "GEO_SHA=$GEO_SHA" >> $GITHUB_ENV
+
+      # -------------------------------
+      # 📦 RESTORE LAST BUILD CACHE
+      # -------------------------------
+      - name: Restore Version Cache
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: build_versions.env
+          key: caddy-cf-build-versions
+
+      # -------------------------------
+      # 🧠 COMPARE WITH LAST BUILD
+      # -------------------------------
+      - name: Compare Versions
+        id: compare
+        run: |
+          BUILD_NEEDED=false
+
+          if [ -f build_versions.env ]; then
+            source build_versions.env
+          fi
+
+          if [ "$CADDY_VERSION" != "$LAST_CADDY" ]; then BUILD_NEEDED=true; fi
+          if [ "$CLOUDFLARE_SHA" != "$LAST_CLOUDFLARE" ]; then BUILD_NEEDED=true; fi
+          if [ "$ADMIN_SHA" != "$LAST_ADMIN" ]; then BUILD_NEEDED=true; fi
+          if [ "$GEO_SHA" != "$LAST_GEO" ]; then BUILD_NEEDED=true; fi
+
+          echo "BUILD_NEEDED=$BUILD_NEEDED" >> $GITHUB_ENV
+
+      - name: Stop if nothing changed
+        if: env.BUILD_NEEDED == 'false'
+        run: echo "✅ No updates detected. Skipping build."
+
+      # -------------------------------
+      # 🐳 DOCKER SETUP (ONLY IF BUILD)
+      # -------------------------------
+      - name: Set up QEMU
+        if: env.BUILD_NEEDED == 'true'
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        if: env.BUILD_NEEDED == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        if: env.BUILD_NEEDED == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set date tag
+        if: env.BUILD_NEEDED == 'true'
+        run: echo "DATE_TAG=$(date +%Y%m%d)" >> $GITHUB_ENV
+
+      # -------------------------------
+      # 🏗 BUILD & PUSH
+      # -------------------------------
+      - name: Build and Push Image
+        if: env.BUILD_NEEDED == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            srstone/caddy-cf-geo:${{ env.CADDY_VERSION }}-${{ env.DATE_TAG }}
+            srstone/caddy-cf-geo:latest
+
+      # -------------------------------
+      # 💾 SAVE CURRENT VERSIONS
+      # -------------------------------
+      - name: Save Build Versions
+        if: env.BUILD_NEEDED == 'true'
+        run: |
+          echo "LAST_CADDY=${{ env.CADDY_VERSION }}" > build_versions.env
+          echo "LAST_CLOUDFLARE=${{ env.CLOUDFLARE_SHA }}" >> build_versions.env
+          echo "LAST_ADMIN=${{ env.ADMIN_SHA }}" >> build_versions.env
+          echo "LAST_GEO=${{ env.GEO_SHA }}" >> build_versions.env
