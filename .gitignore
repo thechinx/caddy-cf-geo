@@ -1,0 +1,9 @@
+Dockerfile.bak
+gitupdate.sh
+*.bak
+*.bakx
+*.old
+.github/workflows/*.bak
+.github/workflows/*.bakx
+.github/workflows/*.old
+
